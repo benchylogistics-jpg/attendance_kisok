@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Attendance & Payroll System</title>
+    <!-- Stable face-api bundle -->
+    <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api/dist/face-api.js"></script>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            margin: 0; padding: 20px; min-height: 100vh;
+            display: flex; flex-direction: column; align-items: center;
+            background: linear-gradient(rgba(18, 18, 18, 0.9), rgba(18, 18, 18, 0.9)), 
+                        url("https://lh3.googleusercontent.com/d/YOUR_IMAGE_ID_HERE") no-repeat center center fixed;
+            background-size: contain; color: #fff;
+        }
+        .container { display: flex; flex-wrap: wrap; gap: 20px; justify-content: center; width: 100%; max-width: 1000px; }
+        .card { background: #ffffff; color: #333; flex: 1; min-width: 320px; max-width: 460px; padding: 20px; border-radius: 12px; box-shadow: 0 8px 24px rgba(0,0,0,0.5); text-align: center; }
+        h2 { margin-top: 0; color: #1d3557; font-size: 20px; }
+        input { width: 100%; padding: 12px; margin: 8px 0; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 14px; outline: none; }
+        .video-box { position: relative; width: 100%; border-radius: 8px; overflow: hidden; background: #000; aspect-ratio: 4 / 3; }
+        video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+        button { background: #28a745; color: white; padding: 12px; border: none; border-radius: 6px; cursor: pointer; width: 100%; font-weight: bold; margin-top: 10px; font-size: 15px; }
+        button:disabled { background: #94a3b8; }
+        .btn-blue { background: #007bff; }
+        .alert-banner { margin-top: 12px; padding: 12px; font-size: 16px; font-weight: bold; border-radius: 6px; text-align: center; background: #2d2d44; color: white; }
+        .payslip-box { text-align: left; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 15px; margin-top: 12px; display: none; }
+        @media print {
+            body * { visibility: hidden; }
+            #printableSlip, #printableSlip * { visibility: visible; }
+            #printableSlip { position: absolute; left: 0; top: 0; width: 100%; background: white; color: black; }
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <!-- ATTENDANCE & ENROLLMENT SECTION -->
+    <div class="card">
+        <h2>📷 Face Recognition Kiosk</h2>
+        <div class="video-box">
+            <video id="webcam" autoplay muted playsinline></video>
+        </div>
+        <div id="alertBanner" class="alert-banner">⏳ Initializing Camera & AI...</div>
+        
+        <hr style="margin: 20px 0; border: 0; border-top: 1px solid #e2e8f0;">
+        
+        <h3 style="margin: 0 0 10px 0; font-size: 16px; color: #1d3557;">New Worker Enrollment</h3>
+        <input type="text" id="empId" placeholder="Worker ID (e.g. L001)">
+        <input type="text" id="empName" placeholder="Worker Full Name">
+        <input type="number" id="empWage" placeholder="Daily Wage (₹)">
+        <input type="password" id="empPin" placeholder="4-Digit PIN" maxlength="4">
+        <button id="enrollBtn" onclick="enrollWorker()" disabled>Save & Enroll Worker</button>
+    </div>
+
+    <!-- PAYSLIP SEARCH SECTION -->
+    <div class="card">
+        <h2>📄 Worker Payslip Portal</h2>
+        <input type="text" id="searchQuery" placeholder="Search Worker ID or Name">
+        <button class="btn-blue" onclick="searchPayroll()">Search Record</button>
+
+        <div id="printableSlip" class="payslip-box">
+            <h3 style="text-align:center; margin:0 0 10px 0; color:#1d3557;">OFFICIAL SALARY PAYSLIP</h3>
+            <hr>
+            <p><b>Worker Name:</b> <span id="pName"></span> (<span id="pId"></span>)</p>
+            <p><b>Daily Wage Rate:</b> ₹<span id="pWage"></span> / day</p>
+            <p><b>Full Days:</b> <span id="pFull"></span> | <b>Half Days:</b> <span id="pHalf"></span></p>
+            <p><b>Overtime:</b> <span id="pOT"></span> hrs (₹<span id="pOTPay"></span>)</p>
+            <p><b>Gross Earnings:</b> ₹<span id="pGross"></span></p>
+            <p style="color:#d90429;"><b>Advances & Penalties:</b> -₹<span id="pDeduct"></span></p>
+            <div style="background:#2a9d8f; color:white; padding:10px; border-radius:4px; font-weight:bold; font-size:16px; text-align:center; margin: 10px 0;">
+                NET PAYABLE: ₹<span id="pNet"></span>
+            </div>
+            <button class="btn-blue" onclick="window.print()">🖨️ Print / Save PDF</button>
+        </div>
+    </div>
+</div>
+
+<script>
+    // YOUR DEPLOYED APPS SCRIPT WEB APP URL (ENDS WITH /exec)
+    const API_URL = "https://script.google.com/macros/s/AKfycbxjCtbLQqvZ263lzEde9g1vPg40Omj1bdMrqKoTndbymQaBx3hnN1R9rYix6CiNeXKQ0g/exec";
+    const MODEL_URL = 'https://cdn.jsdelivr.net/gh/cgarciagl/face-api.js@0.22.2/weights';
+    
+    const video = document.getElementById('webcam');
+    const banner = document.getElementById('alertBanner');
+    const enrollBtn = document.getElementById('enrollBtn');
+
+    let workers = [], faceMatcher = null, isProcessing = false;
+    let recentScans = {};
+
+    async function init() {
+        try {
+            // 1. Direct Native WebRTC Camera Stream
+            const stream = await navigator.mediaDevices.getUserMedia({ 
+                video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" }, 
+                audio: false 
+            });
+            video.srcObject = stream;
+
+            banner.innerText = "⏳ Loading AI Face Models...";
+
+            // 2. Load Face Models
+            await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
+            await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
+            await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
+
+            banner.innerText = "⏳ Syncing Worker Database...";
+
+            // 3. Fetch Enrolled Staff from Google Sheet API
+            const res = await fetch(API_URL + "?action=getStaff");
+            const data = await res.json();
+            
+            if (data.success && data.staff.length > 0) {
+                workers = data.staff;
+                const labeled = workers.map(w => new faceapi.LabeledFaceDescriptors(w.id.toString(), [new Float32Array(w.descriptor)]));
+                faceMatcher = new faceapi.FaceMatcher(labeled, 0.6);
+            }
+
+            banner.innerText = "✅ Ready for Attendance";
+            banner.style.background = "#2a9d8f";
+            enrollBtn.disabled = false;
+
+            // Start Face Tracking Loop
+            video.addEventListener('play', () => setInterval(scanFace, 1500));
+        } catch (err) {
+            console.error(err);
+            banner.innerText = "❌ Camera Error: " + err.message;
+            banner.style.background = "#e63946";
+        }
+    }
+
+    async function scanFace() {
+        if (isProcessing || !faceMatcher) return;
+        const detection = await faceapi.detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 }))
+            .withFaceLandmarks()
+            .withFaceDescriptor();
+
+        if (detection) {
+            const match = faceMatcher.findBestMatch(detection.descriptor);
+            if (match.label !== 'unknown') processPunch(match.label);
+        }
+    }
+
+    async function processPunch(workerId) {
+        const now = Date.now();
+        if (recentScans[workerId] && (now - recentScans[workerId]) < 600000) return; // 10 min cooldown
+        
+        isProcessing = true;
+        recentScans[workerId] = now;
+
+        try {
+            const res = await fetch(API_URL, {
+                method: "POST",
+                body: JSON.stringify({ action: "punch", workerId: workerId })
+            });
+            const data = await res.json();
+            
+            if (data.success) {
+                triggerUI(data.status + " - " + data.workerName, data.color, data.voice);
+            }
+        } catch (e) {
+            console.error(e);
+        }
+    }
+
+    async function enrollWorker() {
+        const id = document.getElementById('empId').value.trim();
+        const name = document.getElementById('empName').value.trim();
+        const wage = document.getElementById('empWage').value.trim();
+        const pin = document.getElementById('empPin').value.trim();
+
+        if (!id || !name || !wage || !pin) { alert("Fill all enrollment fields!"); return; }
+        
+        banner.innerText = "🔍 Scanning Face...";
+        enrollBtn.disabled = true;
+
+        const detection = await faceapi.detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 }))
+            .withFaceLandmarks()
+            .withFaceDescriptor();
+
+        if (!detection) {
+            alert("No face detected! Look directly at the camera.");
+            enrollBtn.disabled = false;
+            banner.innerText = "✅ Ready for Attendance";
+            return;
+        }
+
+        banner.innerText = "💾 Saving to Google Sheet...";
+
+        const payload = {
+            action: "enroll",
+            id: id,
+            name: name,
+            wage: wage,
+            pin: pin,
+            descriptor: Array.from(detection.descriptor)
+        };
+
+        const res = await fetch(API_URL, { method: "POST", body: JSON.stringify(payload) });
+        const result = await res.json();
+
+        if (result.success) {
+            alert("✓ Worker Enrolled Successfully!");
+            location.reload();
+        } else {
+            alert("Error: " + result.error);
+            enrollBtn.disabled = false;
+        }
+    }
+
+    async function searchPayroll() {
+        const q = document.getElementById('searchQuery').value.trim();
+        if (!q) { alert("Enter ID or Name!"); return; }
+
+        const res = await fetch(API_URL + "?action=getPayslip&query=" + encodeURIComponent(q));
+        const data = await res.json();
+
+        if (data.found) {
+            document.getElementById('pId').innerText = data.id;
+            document.getElementById('pName').innerText = data.name;
+            document.getElementById('pWage').innerText = data.wage;
+            document.getElementById('pFull').innerText = data.fullDays;
+            document.getElementById('pHalf').innerText = data.halfDays;
+            document.getElementById('pOT').innerText = data.otHours;
+            document.getElementById('pOTPay').innerText = data.otPay;
+            document.getElementById('pGross').innerText = data.gross;
+            document.getElementById('pDeduct').innerText = data.deductions;
+            document.getElementById('pNet').innerText = data.net;
+            document.getElementById('printableSlip').style.display = 'block';
+        } else {
+            alert("No record found!");
+        }
+    }
+
+    function triggerUI(text, color, voiceMessage) {
+        banner.innerText = text;
+        banner.style.background = color === "GREEN" ? "#2a9d8f" : color === "RED" ? "#e63946" : "#e9c46a";
+        const speech = new SpeechSynthesisUtterance(voiceMessage);
+        window.speechSynthesis.speak(speech);
+
+        setTimeout(() => {
+            banner.innerText = "✅ Ready for Attendance";
+            banner.style.background = "#2a9d8f";
+            isProcessing = false;
+        }, 4000);
+    }
+
+    window.addEventListener('DOMContentLoaded', init);
+</script>
+</body>
+</html>
